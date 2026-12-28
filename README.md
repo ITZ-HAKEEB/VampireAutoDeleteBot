@@ -12,7 +12,8 @@
 - Start menu with Owner, Support, How To Use and Add Me In Your Group buttons.
 - Logs user name, username and numeric ID when the bot is started.
 - Logs group additions and adds an invite-link button when Telegram allows invite-link export.
-- Private DM group selection and message cleanup, plus reply-based ban/mute, unban and unmute.
+- Public group-admin cleanup with `/cleanup`, private owner/SUDO group selection, plus reply-based ban/mute, unban and unmute.
+- SUDO role management: owner can grant/revoke trusted SUDO users.
 - Join-request manager: auto-approve new requests, bulk-approve or bulk-decline requests recorded by the bot, with a group summary report.
 - Owner-only broadcast to users who started the bot and groups where the bot was added.
 - MongoDB-backed user and group registry.
@@ -29,6 +30,7 @@
 - `/all accept` — approve all pending requests recorded by the bot
 - `/all request dismiss` — decline all pending requests recorded by the bot
 - `/broadcast` — owner replies to a message to broadcast it
+- `/addsudo USER_ID`, `/delsudo USER_ID`, `/sudolist` — owner-only SUDO management
 
 ## Heroku deployment
 1. Click **Deploy to Heroku**.
