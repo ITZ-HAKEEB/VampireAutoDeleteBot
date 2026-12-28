@@ -8,7 +8,7 @@
     "OWNER_ID": {"value": "9060147147"},
     "LOGGER_ID": {"value": "-1005774119186"},
     "SUPPORT_URL": {"value": "https://t.me/JERRY_UPDATES"},
-    "OWNER_URL": {"value": "https://t.me/ITZ_HAKEEB"}
+    "OWNER_URL": {"value": "tg://user?id=9060147147"}
   },
   "formation": {"worker": {"quantity": 1, "size": "basic"}},
   "stack": "container"
