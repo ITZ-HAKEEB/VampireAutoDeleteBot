@@ -75,8 +75,8 @@ async def sudolist(update, context):
     rows = []
     async for item in sudo_users.find({}, {"user_id": 1}).sort("user_id", 1):
         rows.append(str(item["user_id"]))
-    body = "\\n".join(f"• <code>{x}</code>" for x in rows) if rows else "No SUDO users added."
-    await update.effective_message.reply_text("👑 <b>SUDO USERS</b>\\n\\n" + body, parse_mode="HTML")
+    body = "\n".join(f"• <code>{x}</code>" for x in rows) if rows else "No SUDO users added."
+    await update.effective_message.reply_text("👑 <b>SUDO USERS</b>\n\n" + body, parse_mode="HTML")
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -172,9 +172,9 @@ async def _cleanup_worker(application, chat_id, group, status_chat_id, status_me
                     chat_id=status_chat_id,
                     message_id=status_message_id,
                     text=(
-                        f"🧹 Cleanup is still running\\nGroup: {title}\\n"
-                        f"IDs checked: {checked} / {last_id}\\n"
-                        f"Bulk-delete IDs accepted: {bulk_ok}\\n"
+                        f"🧹 Cleanup is still running\nGroup: {title}\n"
+                        f"IDs checked: {checked} / {last_id}\n"
+                        f"Bulk-delete IDs accepted: {bulk_ok}\n"
                         f"Rejected batches skipped: {failed_batches}"
                     ),
                 )
@@ -187,11 +187,11 @@ async def _cleanup_worker(application, chat_id, group, status_chat_id, status_me
             chat_id=status_chat_id,
             message_id=status_message_id,
             text=(
-                f"✅ <b>CLEANUP ATTEMPT FINISHED</b>\\n\\n"
-                f"Group: {title}\\nGroup ID: <code>{chat_id}</code>\\n"
-                f"Message IDs checked: <b>{checked}</b>\\n"
-                f"Bulk-delete IDs accepted: <b>{bulk_ok}</b>\\n"
-                f"Rejected batches skipped: <b>{failed_batches}</b>\\n\\n"
+                f"✅ <b>CLEANUP ATTEMPT FINISHED</b>\n\n"
+                f"Group: {title}\nGroup ID: <code>{chat_id}</code>\n"
+                f"Message IDs checked: <b>{checked}</b>\n"
+                f"Bulk-delete IDs accepted: <b>{bulk_ok}</b>\n"
+                f"Rejected batches skipped: <b>{failed_batches}</b>\n\n"
                 f"<i>The job continued after rejected batches. Telegram may reject old, missing, "
                 f"or otherwise ineligible messages. Bots cannot read complete chat history or "
                 f"control other bots, so complete deletion cannot be guaranteed.</i>"
@@ -242,9 +242,9 @@ async def all_delete(update, context):
         return await update.effective_message.reply_text("Cleanup is already running for this group. It will continue in the background.")
 
     status = await update.effective_message.reply_text(
-        f"🧹 Cleanup started in <b>{escape(group.get('title') or 'Group')}</b>.\\n"
-        f"Target: all sender types, where Telegram permits deletion.\\n"
-        f"Message ID range: 1–{last_id}.\\n"
+        f"🧹 Cleanup started in <b>{escape(group.get('title') or 'Group')}</b>.\n"
+        f"Target: all sender types, where Telegram permits deletion.\n"
+        f"Message ID range: 1–{last_id}.\n"
         f"This task will continue in the background.",
         parse_mode="HTML",
     )
