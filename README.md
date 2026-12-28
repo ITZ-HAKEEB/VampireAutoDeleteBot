@@ -12,7 +12,7 @@
 - Start menu with Owner, Support, How To Use and Add Me In Your Group buttons.
 - Logs user name, username and numeric ID when the bot is started.
 - Logs group additions and adds an invite-link button when Telegram allows invite-link export.
-- Admin-authorized recent-message purge, reply-based ban/mute, unban and unmute.
+- Private DM group selection and message cleanup, plus reply-based ban/mute, unban and unmute.
 - Join-request manager: auto-approve new requests, bulk-approve or bulk-decline requests recorded by the bot, with a group summary report.
 - Owner-only broadcast to users who started the bot and groups where the bot was added.
 - MongoDB-backed user and group registry.
@@ -21,7 +21,7 @@
 - `/start` — open the welcome menu
 - `/howtouse` — usage instructions
 - `/id` — show current chat ID
-- `/purge 20` — delete up to 20 recent accessible messages (maximum 100)
+- `/set GROUP_ID` — select a group privately in bot DM (owner only)\n- `/all delete` — delete message IDs the bot has tracked in the selected group, with progress and final report in DM
 - `/ban` — reply to a user's message
 - `/unban USER_ID` — unban a numeric user ID
 - `/mute` / `/unmute` — reply to a user's message
@@ -35,11 +35,11 @@
 2. Set `BOT_TOKEN` from [@BotFather](https://t.me/BotFather).
 3. Set `MONGO_URL` to your MongoDB connection URI.
 4. Confirm `OWNER_ID=9060147147`, `LOGGER_ID=-1005774119186`, `SUPPORT_URL=https://t.me/JERRY_UPDATES`, and `OWNER_URL`.
-5. Deploy and run the `worker` process. Promote the bot as an administrator and grant **Invite Users via Link** permission so it can receive and approve/decline join requests.
+5. Deploy and run the `worker` process. Promote the bot as an administrator and grant **Delete Messages** and **Invite Users via Link** permissions. For tracking ordinary group messages, disable privacy mode for the bot via BotFather.
 
 ## Important Telegram API limits
-- Bots cannot access hidden, deleted, or otherwise inaccessible messages.
-- Telegram limits message deletion by message age and bot permissions. `/purge` is capped at 100 recent message IDs per run.
+- Bots cannot fetch complete group history. Cleanup can only attempt message IDs received/tracked by the bot; messages sent before tracking began or not delivered to the bot cannot be discovered.
+- Telegram limits message deletion by message age and bot permissions; the final report separates deleted from unavailable/failed message IDs.
 - The Bot API does not provide a complete member list for arbitrary groups; mass `/banall`, `/unbanall`, and `/muteall` operations are not included.
 - Join-request commands only process requests the bot has received and stored. Telegram Bot API does not offer a method to list every already-pending request from before the bot began recording them.
 - Telegram Bot API does not reliably expose whether a requester account is deleted. The report therefore separates accepted, declined, and failed requests instead of guessing a deleted-account count.
