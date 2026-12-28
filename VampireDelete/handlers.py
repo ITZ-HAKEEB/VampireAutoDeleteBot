@@ -106,8 +106,8 @@ async def all_delete(update, context):
         )
 
     status = await update.effective_message.reply_text(
-        f"🧹 Starting full cleanup attempt\nGroup: {escape(group.get('title') or 'Group')}\n"
-        f"Message ID range: 1–{last_id}\n\nThe bot will try Telegram's bulk-delete method in batches. "
+        f"🧹 Starting full cleanup attempt\nGroup: {escape(group.get('title') or 'Group')}\nTarget: ALL senders — owner, admins, members and every bot\n"
+        f"Message ID range: 1–{last_id}\n\nNo sender is excluded: owner, admins, members and all bots are included in the message-ID deletion attempt. The bot will try Telegram's bulk-delete method in batches. "
         f"Results will appear here only."
     )
     checked = bulk_ok = deleted_individual = failed = 0
@@ -178,7 +178,7 @@ async def all_delete(update, context):
         f"Bulk-delete IDs in accepted batches: <b>{bulk_ok}</b>\n"
         f"Individual deletes confirmed: <b>{deleted_individual}</b>\n"
         f"Failed / unavailable: <b>{failed}</b>\n\n"
-        f"<i>Telegram does not let bots read complete chat history or control other bots. "
+        f"<i>All sender types were included; no owner/admin/bot exemption was applied. Telegram does not let bots read complete chat history or control other bots. "
         f"IDs in this range were attempted, but old messages, missing IDs, and messages blocked by Telegram permissions/limits may remain.</i>",
         parse_mode="HTML",
     )
