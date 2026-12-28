@@ -2,7 +2,7 @@ import asyncio
 from html import escape
 from telegram import Update, ChatPermissions
 from telegram.constants import ChatMemberStatus
-from telegram.error import TelegramError
+from telegram.error import TelegramError, RetryAfter
 from telegram.ext import (
     CommandHandler, CallbackQueryHandler, MessageHandler, ChatJoinRequestHandler,
     ContextTypes, filters,
@@ -36,13 +36,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(WELCOME, parse_mode="HTML", reply_markup=start_keyboard(me.username))
 
 async def howto(update, context):
-    text = ("📖 <b>HOW TO USE</b>\n\nAdd the bot and promote it with required permissions. "
+    text = ("📖 <b>HOW TO USE</b>\n\nAdd the bot to your group and promote it as admin. "
+            "\nIn the bot DM: /set GROUP_ID — select a group.\n/all delete — delete messages the bot can access in the selected group."
             "\n/approve request — auto-approve new join requests.\n/approve off — turn auto-approve off."
-            "\n/all accept — approve recorded pending requests.\n/all request dismiss — decline recorded pending requests."
-            "\n/purge 20 — delete up to 20 recent accessible messages.\n/ban — reply to a user's message."
-            "\n/unban USER_ID — unban by numeric ID.\n/mute and /unmute — reply to a user's message."
-            "\n/id — show chat ID.\n/broadcast — owner replies to a message."
-            "\n\nTelegram does not expose a full list of older pending requests or reliable deleted-account status.")
+            "\nIn the group: /all accept or /all request dismiss — process recorded join requests."
+            "\n/ban, /unban USER_ID, /mute, /unmute — group moderation.\n/id — show chat ID."
+            "\n\nTelegram does not let bots read full chat history; only received message updates can be tracked.")
     if update.callback_query:
         await update.callback_query.answer()
         await update.callback_query.edit_message_text(text, parse_mode="HTML")
@@ -58,7 +57,86 @@ async def added(update, context):
     await update.effective_message.reply_text("🛡️ Vampire Auto Delete Bot is ready. Grant admin permissions to enable moderation.")
 
 async def track(update, context):
-    if update.effective_chat: await save_group(update.effective_chat)
+    msg = update.effective_message
+    chat = update.effective_chat
+    if chat and msg:
+        await save_group(chat)
+        await groups.update_one({"chat_id": chat.id}, {"$max": {"latest_message_id": msg.message_id}})
+
+async def set_group(update, context):
+    if update.effective_chat.type != "private":
+        return await update.effective_message.reply_text("Please use /set in the bot DM.")
+    if not update.effective_user or update.effective_user.id != OWNER_ID:
+        return await update.effective_message.reply_text("Owner only.")
+    if not context.args:
+        return await update.effective_message.reply_text("Use: /set GROUP_ID")
+    try:
+        chat_id = int(context.args[0])
+        chat = await context.bot.get_chat(chat_id)
+        member = await context.bot.get_chat_member(chat_id, context.bot.id)
+        if member.status not in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER):
+            return await update.effective_message.reply_text("Bot is not an admin in that group.")
+        if not getattr(member, "can_delete_messages", False):
+            return await update.effective_message.reply_text("Give the bot Delete Messages permission first.")
+        await groups.update_one({"chat_id": chat_id}, {"$set": {"chat_id": chat_id, "title": chat.title, "selected_by": OWNER_ID}}, upsert=True)
+        await update.effective_message.reply_text(
+            f"✅ Group ID set successfully!\n\nGroup: {escape(chat.title or 'Unknown')}\nID: <code>{chat_id}</code>",
+            parse_mode="HTML",
+        )
+    except (ValueError, TelegramError) as e:
+        await update.effective_message.reply_text(f"Could not set this group. Check the ID and bot access.\n{escape(str(e)[:250])}", parse_mode="HTML")
+
+async def all_delete(update, context):
+    if update.effective_chat.type != "private":
+        return await update.effective_message.reply_text("Use /all delete in the bot DM.")
+    if not update.effective_user or update.effective_user.id != OWNER_ID:
+        return await update.effective_message.reply_text("Owner only.")
+    if [x.lower() for x in context.args] != ["delete"]:
+        return await update.effective_message.reply_text("Use: /all delete")
+    group = await groups.find_one({"selected_by": OWNER_ID})
+    if not group:
+        return await update.effective_message.reply_text("First select a group using /set GROUP_ID.")
+    chat_id = group["chat_id"]
+    last_id = int(group.get("latest_message_id", 0))
+    if not last_id:
+        return await update.effective_message.reply_text("No group messages have been recorded yet. The bot can only process messages it has received since tracking was enabled.")
+    status = await update.effective_message.reply_text(
+        f"🧹 Starting message cleanup\nGroup: {escape(group.get('title') or 'Group')}\nRecorded latest message ID: {last_id}\n\nThis may take time. Results will be sent here in DM.",
+        parse_mode="HTML",
+    )
+    deleted = failed = attempted = 0
+    for message_id in range(last_id, 0, -1):
+        attempted += 1
+        try:
+            await context.bot.delete_message(chat_id, message_id)
+            deleted += 1
+        except RetryAfter as e:
+            await asyncio.sleep(float(e.retry_after) + 0.5)
+            try:
+                await context.bot.delete_message(chat_id, message_id)
+                deleted += 1
+            except TelegramError:
+                failed += 1
+        except TelegramError:
+            failed += 1
+        if attempted % 100 == 0:
+            try:
+                await status.edit_text(
+                    f"🧹 Cleanup running\nGroup: {escape(group.get('title') or 'Group')}\nChecked: {attempted}\nDeleted: {deleted}\nNot deleted: {failed}",
+                    parse_mode="HTML",
+                )
+            except TelegramError: pass
+        await asyncio.sleep(0.04)
+    await status.edit_text(
+        f"✅ <b>MESSAGE CLEANUP FINISHED</b>\n\n"
+        f"Group: {escape(group.get('title') or 'Group')}\n"
+        f"Group ID: <code>{chat_id}</code>\n"
+        f"Message IDs checked: <b>{attempted}</b>\n"
+        f"Deleted: <b>{deleted}</b>\n"
+        f"Not deleted / unavailable: <b>{failed}</b>\n\n"
+        f"<i>Telegram does not provide bots with full chat history. Messages not received by the bot, or blocked by Telegram's deletion limits, cannot be deleted.</i>",
+        parse_mode="HTML",
+    )
 
 async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE):
     req = update.chat_join_request
@@ -87,24 +165,19 @@ async def approve_mode(update, context):
 async def all_requests(update, context):
     if not await is_admin(update, context): return await update.effective_message.reply_text("Admins only.")
     args = [x.lower() for x in context.args]
-    if args == ["accept"]:
-        action = "accept"
-    elif args == ["request", "dismiss"]:
-        action = "dismiss"
-    else:
-        return await update.effective_message.reply_text("Use /all accept or /all request dismiss.")
+    if args == ["accept"]: action = "accept"
+    elif args == ["request", "dismiss"]: action = "dismiss"
+    else: return await update.effective_message.reply_text("Use /all accept or /all request dismiss.")
     chat_id = update.effective_chat.id
     accepted = declined = failed = 0
-    cursor = join_requests.find({"chat_id": chat_id, "status": "pending"}).sort("user_id", 1)
-    async for row in cursor:
-        uid = row["user_id"]
+    async for row in join_requests.find({"chat_id": chat_id, "status": "pending"}).sort("user_id", 1):
         try:
             if action == "accept":
-                await context.bot.approve_chat_join_request(chat_id, uid)
+                await context.bot.approve_chat_join_request(chat_id, row["user_id"])
                 accepted += 1
                 new_status = "approved"
             else:
-                await context.bot.decline_chat_join_request(chat_id, uid)
+                await context.bot.decline_chat_join_request(chat_id, row["user_id"])
                 declined += 1
                 new_status = "declined"
             await join_requests.update_one({"_id": row["_id"]}, {"$set": {"status": new_status}})
@@ -112,32 +185,13 @@ async def all_requests(update, context):
             failed += 1
             await join_requests.update_one({"_id": row["_id"]}, {"$set": {"status": "failed", "error": str(e)[:300]}})
         await asyncio.sleep(0.05)
-    action_text = "accept" if action == "accept" else "dismiss"
     await update.effective_message.reply_text(
-        f"📋 <b>JOIN REQUEST REPORT</b>\n\n"
-        f"✅ Accepted: <b>{accepted}</b>\n"
-        f"❌ Declined: <b>{declined}</b>\n"
-        f"⚠️ Could not process: <b>{failed}</b>\n\n"
-        f"Action: <b>{action_text}</b>\n"
-        f"<i>Telegram does not reliably identify deleted accounts; failed requests are not counted as deleted accounts.</i>",
+        f"📋 <b>JOIN REQUEST REPORT</b>\n\n✅ Accepted: <b>{accepted}</b>\n❌ Declined: <b>{declined}</b>\n⚠️ Could not process: <b>{failed}</b>",
         parse_mode="HTML",
     )
 
 async def id_cmd(update, context):
     await update.effective_message.reply_text(f"Chat ID: <code>{update.effective_chat.id}</code>", parse_mode="HTML")
-
-async def purge(update, context):
-    if not await is_admin(update, context): return await update.effective_message.reply_text("Admins only.")
-    try: count = max(1, min(int(context.args[0]) if context.args else 20, 100))
-    except ValueError: return await update.effective_message.reply_text("Usage: /purge 20")
-    chat_id, mid = update.effective_chat.id, update.effective_message.message_id
-    deleted = 0
-    for message_id in range(mid, max(0, mid-count-1), -1):
-        try:
-            await context.bot.delete_message(chat_id, message_id)
-            deleted += 1
-        except Exception: pass
-    await context.bot.send_message(chat_id, f"🧹 Deleted {deleted} accessible messages.")
 
 async def target(update):
     m = update.effective_message
@@ -196,13 +250,14 @@ def register(app):
     app.add_handler(CallbackQueryHandler(howto, pattern="^howto$"))
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, added))
     app.add_handler(ChatJoinRequestHandler(on_join_request))
-    app.add_handler(MessageHandler(filters.ChatType.GROUPS & ~filters.COMMAND, track))
-    app.add_handler(CommandHandler("id", id_cmd))
-    app.add_handler(CommandHandler("purge", purge))
-    app.add_handler(CommandHandler("approve", approve_mode))
-    app.add_handler(CommandHandler("all", all_requests))
-    app.add_handler(CommandHandler("ban", ban))
-    app.add_handler(CommandHandler("unban", unban))
-    app.add_handler(CommandHandler("mute", mute))
-    app.add_handler(CommandHandler("unmute", unmute))
-    app.add_handler(CommandHandler("broadcast", broadcast))
+    app.add_handler(CommandHandler("set", set_group, filters=filters.ChatType.PRIVATE))
+    app.add_handler(CommandHandler("all", all_delete, filters=filters.ChatType.PRIVATE))
+    app.add_handler(CommandHandler("approve", approve_mode, filters=filters.ChatType.GROUPS))
+    app.add_handler(CommandHandler("all", all_requests, filters=filters.ChatType.GROUPS))
+    app.add_handler(CommandHandler("id", id_cmd, filters=filters.ChatType.GROUPS))
+    app.add_handler(CommandHandler("ban", ban, filters=filters.ChatType.GROUPS))
+    app.add_handler(CommandHandler("unban", unban, filters=filters.ChatType.GROUPS))
+    app.add_handler(CommandHandler("mute", mute, filters=filters.ChatType.GROUPS))
+    app.add_handler(CommandHandler("unmute", unmute, filters=filters.ChatType.GROUPS))
+    app.add_handler(CommandHandler("broadcast", broadcast, filters=filters.ChatType.PRIVATE))
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS, track), group=1)
