@@ -38,7 +38,7 @@
 5. Deploy and run the `worker` process. Promote the bot as an administrator and grant **Delete Messages** and **Invite Users via Link** permissions. For tracking ordinary group messages, disable privacy mode for the bot via BotFather.
 
 ## Important Telegram API limits
-- Bots cannot fetch complete group history. Cleanup can only attempt message IDs received/tracked by the bot; messages sent before tracking began or not delivered to the bot cannot be discovered.
+- Bots cannot fetch complete group history or control other bots. Cleanup attempts the message-ID range up to the latest ID recorded by this bot (bulk requests also cover gaps in that range), but Telegram may reject old, unavailable, or otherwise ineligible messages. Messages sent after the latest recorded ID, or in a group the bot cannot observe, are not discoverable.
 - Telegram limits message deletion by message age and bot permissions; the final report separates deleted from unavailable/failed message IDs.
 - The Bot API does not provide a complete member list for arbitrary groups; mass `/banall`, `/unbanall`, and `/muteall` operations are not included.
 - Join-request commands only process requests the bot has received and stored. Telegram Bot API does not offer a method to list every already-pending request from before the bot began recording them.
