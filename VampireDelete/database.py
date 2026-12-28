@@ -5,9 +5,11 @@ _client = AsyncIOMotorClient(MONGO_URL, serverSelectionTimeoutMS=10000)
 _db = _client["vampire_auto_delete"]
 users, groups = _db["users"], _db["groups"]
 join_requests = _db["join_requests"]
+sudo_users = _db["sudo_users"]
 
 async def ensure_indexes():
     await users.create_index("user_id", unique=True)
+    await sudo_users.create_index("user_id", unique=True)
     await groups.create_index("chat_id", unique=True)
     await join_requests.create_index([("chat_id", 1), ("user_id", 1)], unique=True)
     await join_requests.create_index([("chat_id", 1), ("status", 1)])
