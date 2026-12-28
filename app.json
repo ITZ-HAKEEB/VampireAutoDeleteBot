@@ -1,5 +1,5 @@
 {
-  "name": "Vampire Auto Delete Bot",
+  "name": "vampire-auto-delete-bot",
   "description": "Telegram group moderation and cleanup bot",
   "repository": "https://github.com/ITZ-HAKEEB/VampireAutoDeleteBot",
   "env": {
