@@ -8,7 +8,7 @@ from telegram.ext import (
     ContextTypes, filters,
 )
 from .config import OWNER_ID, LOGGER_ID
-from .database import users, groups, join_requests, save_user, save_group, save_join_request
+from .database import users, groups, join_requests, sudo_users, save_user, save_group, save_join_request
 from .keyboards import start_keyboard, group_link_keyboard
 
 WELCOME = "🛡️ <b>VAMPIRE AUTO DELETE BOT</b>\n\nKeep your groups clean, safe and protected. Add me to your group and grant the required admin permissions.\n\n⚡ Fast moderation • Auto-delete • Group protection"
@@ -27,6 +27,57 @@ async def is_admin(update, context):
         m = await context.bot.get_chat_member(c.id, u.id)
         return m.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
     except Exception: return False
+
+
+async def is_sudo(user_id):
+    if user_id == OWNER_ID:
+        return True
+    return await sudo_users.find_one({"user_id": user_id}) is not None
+
+
+async def can_manage_group(update, context):
+    user, chat = update.effective_user, update.effective_chat
+    if not user or not chat:
+        return False
+    if await is_sudo(user.id):
+        return True
+    try:
+        member = await context.bot.get_chat_member(chat.id, user.id)
+        return member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+    except TelegramError:
+        return False
+
+
+async def addsudo(update, context):
+    if not update.effective_user or not await is_sudo(update.effective_user.id):
+        return await update.effective_message.reply_text("Use /all delete in your group as an admin, or ask the owner for SUDO access.")
+    if not context.args or not context.args[0].isdigit():
+        return await update.effective_message.reply_text("Usage: /addsudo USER_ID")
+    user_id = int(context.args[0])
+    if user_id == OWNER_ID:
+        return await update.effective_message.reply_text("Owner already has full access.")
+    await sudo_users.update_one({"user_id": user_id}, {"$set": {"user_id": user_id, "added_by": OWNER_ID}}, upsert=True)
+    await update.effective_message.reply_text(f"✅ SUDO access granted to <code>{user_id}</code>.", parse_mode="HTML")
+
+
+async def delsudo(update, context):
+    if not update.effective_user or update.effective_user.id != OWNER_ID:
+        return await update.effective_message.reply_text("Owner only.")
+    if not context.args or not context.args[0].isdigit():
+        return await update.effective_message.reply_text("Usage: /delsudo USER_ID")
+    result = await sudo_users.delete_one({"user_id": int(context.args[0])})
+    await update.effective_message.reply_text("✅ SUDO access removed." if result.deleted_count else "User is not in the SUDO list.")
+
+
+async def sudolist(update, context):
+    if not update.effective_user or update.effective_user.id != OWNER_ID:
+        return await update.effective_message.reply_text("Owner only.")
+    rows = []
+    async for item in sudo_users.find({}, {"user_id": 1}).sort("user_id", 1):
+        rows.append(str(item["user_id"]))
+    body = "\\n".join(f"• <code>{x}</code>" for x in rows) if rows else "No SUDO users added."
+    await update.effective_message.reply_text("👑 <b>SUDO USERS</b>\\n\\n" + body, parse_mode="HTML")
+
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     u = update.effective_user
@@ -78,7 +129,7 @@ async def set_group(update, context):
             return await update.effective_message.reply_text("Bot is not an admin in that group.")
         if not getattr(member, "can_delete_messages", False):
             return await update.effective_message.reply_text("Give the bot Delete Messages permission first.")
-        await groups.update_one({"chat_id": chat_id}, {"$set": {"chat_id": chat_id, "title": chat.title, "selected_by": OWNER_ID}}, upsert=True)
+        await groups.update_one({"chat_id": chat_id}, {"$set": {"chat_id": chat_id, "title": chat.title, "selected_by": update.effective_user.id}}, upsert=True)
         await update.effective_message.reply_text(
             f"✅ Group ID set successfully!\n\nGroup: {escape(chat.title or 'Unknown')}\nID: <code>{chat_id}</code>",
             parse_mode="HTML",
@@ -152,43 +203,55 @@ async def _cleanup_worker(application, chat_id, group, status_chat_id, status_me
 
 
 async def all_delete(update, context):
-    if update.effective_chat.type != "private":
-        return await update.effective_message.reply_text("Use /all delete in the bot DM.")
-    if not update.effective_user or update.effective_user.id != OWNER_ID:
-        return await update.effective_message.reply_text("Owner only.")
+    user = update.effective_user
+    chat = update.effective_chat
+    if not user or not chat:
+        return
     if [x.lower() for x in context.args] != ["delete"]:
         return await update.effective_message.reply_text("Use: /all delete")
 
-    group = await groups.find_one({"selected_by": OWNER_ID})
-    if not group:
-        return await update.effective_message.reply_text("First select a group using /set GROUP_ID.")
+    if chat.type == "private":
+        if not await is_sudo(user.id):
+            return await update.effective_message.reply_text("Use /all delete in your group as an admin, or ask the owner for SUDO access.")
+        group = await groups.find_one({"selected_by": user.id})
+        if not group:
+            return await update.effective_message.reply_text("First use /set GROUP_ID to select a group.")
+        chat_id = int(group["chat_id"])
+    else:
+        if not await can_manage_group(update, context):
+            return await update.effective_message.reply_text("Only this group's admins, the bot owner, or SUDO users can run cleanup.")
+        chat_id = chat.id
+        group_chat = await context.bot.get_chat(chat_id)
+        group = {"chat_id": chat_id, "title": group_chat.title or "Group"}
 
-    chat_id = group["chat_id"]
-    last_id = int(group.get("latest_message_id", 0))
+    try:
+        bot_member = await context.bot.get_chat_member(chat_id, context.bot.id)
+        if bot_member.status not in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER) or not getattr(bot_member, "can_delete_messages", False):
+            return await update.effective_message.reply_text("Please promote the bot as admin and grant Delete Messages permission.")
+    except TelegramError as e:
+        return await update.effective_message.reply_text(f"Cannot verify bot permissions: {escape(str(e)[:200])}")
+
+    tracked = await groups.find_one({"chat_id": chat_id}, {"latest_message_id": 1})
+    last_id = int((tracked or {}).get("latest_message_id", 0))
     if not last_id:
-        return await update.effective_message.reply_text(
-            "No message ID has been recorded for this group yet. Make sure the bot can receive group messages, then try again."
-        )
+        return await update.effective_message.reply_text("No messages have been tracked yet. Let the bot receive group messages, then retry.")
 
     running = context.application.bot_data.setdefault("cleanup_jobs", set())
     if chat_id in running:
-        return await update.effective_message.reply_text("A cleanup job is already running for this group. It will continue in the background.")
+        return await update.effective_message.reply_text("Cleanup is already running for this group. It will continue in the background.")
 
     status = await update.effective_message.reply_text(
-        f"🧹 Cleanup started and will continue in the background.\\n"
-        f"Group: {escape(group.get('title') or 'Group')}\\n"
-        f"Target: all sender types (where Telegram permits deletion).\\n"
-        f"Message ID range: 1–{last_id}\\n"
-        f"You can keep using the bot; progress will be updated here."
+        f"🧹 Cleanup started in <b>{escape(group.get('title') or 'Group')}</b>.\\n"
+        f"Target: all sender types, where Telegram permits deletion.\\n"
+        f"Message ID range: 1–{last_id}.\\n"
+        f"This task will continue in the background.",
+        parse_mode="HTML",
     )
     running.add(chat_id)
 
     async def run_job():
         try:
-            await _cleanup_worker(
-                context.application, chat_id, group,
-                status.chat_id, status.message_id, last_id
-            )
+            await _cleanup_worker(context.application, chat_id, group, status.chat_id, status.message_id, last_id)
         finally:
             running.discard(chat_id)
 
@@ -306,8 +369,11 @@ def register(app):
     app.add_handler(CallbackQueryHandler(howto, pattern="^howto$"))
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, added))
     app.add_handler(ChatJoinRequestHandler(on_join_request))
+    app.add_handler(CommandHandler("addsudo", addsudo, filters=filters.ChatType.PRIVATE))
+    app.add_handler(CommandHandler("delsudo", delsudo, filters=filters.ChatType.PRIVATE))
+    app.add_handler(CommandHandler("sudolist", sudolist, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("set", set_group, filters=filters.ChatType.PRIVATE))
-    app.add_handler(CommandHandler("all", all_delete, filters=filters.ChatType.PRIVATE))
+    app.add_handler(CommandHandler("all", all_delete))
     app.add_handler(CommandHandler("approve", approve_mode, filters=filters.ChatType.GROUPS))
     app.add_handler(CommandHandler("all", all_requests, filters=filters.ChatType.GROUPS))
     app.add_handler(CommandHandler("id", id_cmd, filters=filters.ChatType.GROUPS))
