@@ -11,5 +11,5 @@ async def post_init(app):
 def main():
     app=Application.builder().token(BOT_TOKEN).post_init(post_init).build()
     register(app)
-    app.run_polling(allowed_updates=["message","callback_query","my_chat_member"])
+    app.run_polling(allowed_updates=["message","callback_query","my_chat_member","chat_join_request"])
 if __name__=="__main__": main()
