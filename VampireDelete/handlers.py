@@ -22,7 +22,7 @@ async def log(context, text, markup=None):
 async def is_admin(update, context):
     u, c = update.effective_user, update.effective_chat
     if not u or not c: return False
-    if u.id == OWNER_ID: return True
+    if await is_sudo(u.id): return True
     try:
         m = await context.bot.get_chat_member(c.id, u.id)
         return m.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
@@ -207,8 +207,9 @@ async def all_delete(update, context):
     chat = update.effective_chat
     if not user or not chat:
         return
-    if [x.lower() for x in context.args] != ["delete"]:
-        return await update.effective_message.reply_text("Use: /all delete")
+    expected = ["delete"] if chat.type == "private" else ([], ["delete"])
+    if (context.args and [x.lower() for x in context.args] not in (expected if isinstance(expected, tuple) else (expected,))) or (chat.type == "private" and [x.lower() for x in context.args] != ["delete"]):
+        return await update.effective_message.reply_text("Use /all delete in DM or /cleanup in your group.")
 
     if chat.type == "private":
         if not await is_sudo(user.id):
@@ -373,7 +374,8 @@ def register(app):
     app.add_handler(CommandHandler("delsudo", delsudo, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("sudolist", sudolist, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("set", set_group, filters=filters.ChatType.PRIVATE))
-    app.add_handler(CommandHandler("all", all_delete))
+    app.add_handler(CommandHandler("all", all_delete, filters=filters.ChatType.PRIVATE))
+    app.add_handler(CommandHandler("cleanup", all_delete, filters=filters.ChatType.GROUPS))
     app.add_handler(CommandHandler("approve", approve_mode, filters=filters.ChatType.GROUPS))
     app.add_handler(CommandHandler("all", all_requests, filters=filters.ChatType.GROUPS))
     app.add_handler(CommandHandler("id", id_cmd, filters=filters.ChatType.GROUPS))
