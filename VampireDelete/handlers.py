@@ -93,48 +93,93 @@ async def all_delete(update, context):
         return await update.effective_message.reply_text("Owner only.")
     if [x.lower() for x in context.args] != ["delete"]:
         return await update.effective_message.reply_text("Use: /all delete")
+
     group = await groups.find_one({"selected_by": OWNER_ID})
     if not group:
         return await update.effective_message.reply_text("First select a group using /set GROUP_ID.")
+
     chat_id = group["chat_id"]
     last_id = int(group.get("latest_message_id", 0))
     if not last_id:
-        return await update.effective_message.reply_text("No group messages have been recorded yet. The bot can only process messages it has received since tracking was enabled.")
+        return await update.effective_message.reply_text(
+            "No message ID has been recorded for this group yet. Make sure the bot is an admin and can receive group messages, then try again."
+        )
+
     status = await update.effective_message.reply_text(
-        f"🧹 Starting message cleanup\nGroup: {escape(group.get('title') or 'Group')}\nRecorded latest message ID: {last_id}\n\nThis may take time. Results will be sent here in DM.",
-        parse_mode="HTML",
+        f"🧹 Starting full cleanup attempt\nGroup: {escape(group.get('title') or 'Group')}\n"
+        f"Message ID range: 1–{last_id}\n\nThe bot will try Telegram's bulk-delete method in batches. "
+        f"Results will appear here only."
     )
-    deleted = failed = attempted = 0
-    for message_id in range(last_id, 0, -1):
-        attempted += 1
+    checked = bulk_ok = deleted_individual = failed = 0
+    batch_size = 100
+
+    # Telegram accepts up to 100 message IDs per bulk-delete request.
+    # Trying the ID range also covers gaps where the bot did not receive each update,
+    # but Telegram still decides whether each message is eligible for deletion.
+    for high in range(last_id, 0, -batch_size):
+        low = max(1, high - batch_size + 1)
+        ids = list(range(high, low - 1, -1))
+        checked += len(ids)
         try:
-            await context.bot.delete_message(chat_id, message_id)
-            deleted += 1
+            await context.bot.delete_messages(chat_id=chat_id, message_ids=ids)
+            bulk_ok += len(ids)
         except RetryAfter as e:
             await asyncio.sleep(float(e.retry_after) + 0.5)
             try:
-                await context.bot.delete_message(chat_id, message_id)
-                deleted += 1
+                await context.bot.delete_messages(chat_id=chat_id, message_ids=ids)
+                bulk_ok += len(ids)
             except TelegramError:
-                failed += 1
+                # Fall back to individual deletion so one restricted/old message
+                # does not prevent the rest of the batch from being attempted.
+                for message_id in ids:
+                    try:
+                        await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
+                        deleted_individual += 1
+                    except RetryAfter as retry:
+                        await asyncio.sleep(float(retry.retry_after) + 0.5)
+                        try:
+                            await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
+                            deleted_individual += 1
+                        except TelegramError:
+                            failed += 1
+                    except TelegramError:
+                        failed += 1
         except TelegramError:
-            failed += 1
-        if attempted % 100 == 0:
+            for message_id in ids:
+                try:
+                    await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
+                    deleted_individual += 1
+                except RetryAfter as e:
+                    await asyncio.sleep(float(e.retry_after) + 0.5)
+                    try:
+                        await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
+                        deleted_individual += 1
+                    except TelegramError:
+                        failed += 1
+                except TelegramError:
+                    failed += 1
+
+        if checked % 1000 == 0 or checked == last_id:
             try:
                 await status.edit_text(
-                    f"🧹 Cleanup running\nGroup: {escape(group.get('title') or 'Group')}\nChecked: {attempted}\nDeleted: {deleted}\nNot deleted: {failed}",
-                    parse_mode="HTML",
+                    f"🧹 Cleanup running\nGroup: {escape(group.get('title') or 'Group')}\n"
+                    f"IDs checked: {checked}\nBulk batches accepted: {bulk_ok // batch_size}\n"
+                    f"Individual deletes confirmed: {deleted_individual}\nFailed/unavailable: {failed}"
                 )
-            except TelegramError: pass
-        await asyncio.sleep(0.04)
+            except TelegramError:
+                pass
+        await asyncio.sleep(0.1)
+
     await status.edit_text(
-        f"✅ <b>MESSAGE CLEANUP FINISHED</b>\n\n"
+        f"✅ <b>CLEANUP ATTEMPT FINISHED</b>\n\n"
         f"Group: {escape(group.get('title') or 'Group')}\n"
         f"Group ID: <code>{chat_id}</code>\n"
-        f"Message IDs checked: <b>{attempted}</b>\n"
-        f"Deleted: <b>{deleted}</b>\n"
-        f"Not deleted / unavailable: <b>{failed}</b>\n\n"
-        f"<i>Telegram does not provide bots with full chat history. Messages not received by the bot, or blocked by Telegram's deletion limits, cannot be deleted.</i>",
+        f"Message IDs checked: <b>{checked}</b>\n"
+        f"Bulk-delete IDs in accepted batches: <b>{bulk_ok}</b>\n"
+        f"Individual deletes confirmed: <b>{deleted_individual}</b>\n"
+        f"Failed / unavailable: <b>{failed}</b>\n\n"
+        f"<i>Telegram does not let bots read complete chat history or control other bots. "
+        f"IDs in this range were attempted, but old messages, missing IDs, and messages blocked by Telegram permissions/limits may remain.</i>",
         parse_mode="HTML",
     )
 
