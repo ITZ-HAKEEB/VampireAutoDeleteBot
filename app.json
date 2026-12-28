@@ -1,0 +1,15 @@
+{
+  "name": "Vampire Auto Delete Bot",
+  "description": "Telegram group moderation and cleanup bot",
+  "repository": "https://github.com/ITZ-HAKEEB/VampireAutoDeleteBot",
+  "env": {
+    "BOT_TOKEN": {"description": "Telegram bot token", "required": true},
+    "MONGO_URL": {"description": "MongoDB connection URI", "required": true},
+    "OWNER_ID": {"value": "9060147147"},
+    "LOGGER_ID": {"value": "-1005774119186"},
+    "SUPPORT_URL": {"value": "https://t.me/JERRY_UPDATES"},
+    "OWNER_URL": {"value": "https://t.me/ITZ_HAKEEB"}
+  },
+  "formation": {"worker": {"quantity": 1, "size": "basic"}},
+  "stack": "container"
+}
