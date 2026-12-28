@@ -49,8 +49,8 @@ async def can_manage_group(update, context):
 
 
 async def addsudo(update, context):
-    if not update.effective_user or not await is_sudo(update.effective_user.id):
-        return await update.effective_message.reply_text("Use /all delete in your group as an admin, or ask the owner for SUDO access.")
+    if not update.effective_user or update.effective_user.id != OWNER_ID:
+        return await update.effective_message.reply_text("Owner only.")
     if not context.args or not context.args[0].isdigit():
         return await update.effective_message.reply_text("Usage: /addsudo USER_ID")
     user_id = int(context.args[0])
@@ -117,8 +117,8 @@ async def track(update, context):
 async def set_group(update, context):
     if update.effective_chat.type != "private":
         return await update.effective_message.reply_text("Please use /set in the bot DM.")
-    if not update.effective_user or update.effective_user.id != OWNER_ID:
-        return await update.effective_message.reply_text("Owner only.")
+    if not update.effective_user or not await is_sudo(update.effective_user.id):
+        return await update.effective_message.reply_text("Owner/SUDO only. Group admins can use /cleanup directly in their group.")
     if not context.args:
         return await update.effective_message.reply_text("Use: /set GROUP_ID")
     try:
