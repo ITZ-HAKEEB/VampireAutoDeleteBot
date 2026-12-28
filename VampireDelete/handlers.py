@@ -86,6 +86,71 @@ async def set_group(update, context):
     except (ValueError, TelegramError) as e:
         await update.effective_message.reply_text(f"Could not set this group. Check the ID and bot access.\n{escape(str(e)[:250])}", parse_mode="HTML")
 
+async def _cleanup_worker(application, chat_id, group, status_chat_id, status_message_id, last_id):
+    bot = application.bot
+    checked = bulk_ok = failed_batches = 0
+    batch_size = 100
+    title = escape(group.get("title") or "Group")
+
+    for high in range(last_id, 0, -batch_size):
+        low = max(1, high - batch_size + 1)
+        ids = list(range(high, low - 1, -1))
+        checked += len(ids)
+        try:
+            await bot.delete_messages(chat_id=chat_id, message_ids=ids)
+            bulk_ok += len(ids)
+        except RetryAfter as e:
+            await asyncio.sleep(float(e.retry_after) + 1)
+            try:
+                await bot.delete_messages(chat_id=chat_id, message_ids=ids)
+                bulk_ok += len(ids)
+            except TelegramError:
+                # A rejected batch is skipped; do not flood Telegram with
+                # hundreds of individual requests for invalid message IDs.
+                failed_batches += 1
+        except TelegramError:
+            # Continue with the next batch. One invalid/old message range
+            # must never stop the complete cleanup job.
+            failed_batches += 1
+        except Exception:
+            failed_batches += 1
+
+        if checked % 1000 == 0 or checked == last_id:
+            try:
+                await bot.edit_message_text(
+                    chat_id=status_chat_id,
+                    message_id=status_message_id,
+                    text=(
+                        f"🧹 Cleanup is still running\\nGroup: {title}\\n"
+                        f"IDs checked: {checked} / {last_id}\\n"
+                        f"Bulk-delete IDs accepted: {bulk_ok}\\n"
+                        f"Rejected batches skipped: {failed_batches}"
+                    ),
+                )
+            except TelegramError:
+                pass
+        await asyncio.sleep(0.15)
+
+    try:
+        await bot.edit_message_text(
+            chat_id=status_chat_id,
+            message_id=status_message_id,
+            text=(
+                f"✅ <b>CLEANUP ATTEMPT FINISHED</b>\\n\\n"
+                f"Group: {title}\\nGroup ID: <code>{chat_id}</code>\\n"
+                f"Message IDs checked: <b>{checked}</b>\\n"
+                f"Bulk-delete IDs accepted: <b>{bulk_ok}</b>\\n"
+                f"Rejected batches skipped: <b>{failed_batches}</b>\\n\\n"
+                f"<i>The job continued after rejected batches. Telegram may reject old, missing, "
+                f"or otherwise ineligible messages. Bots cannot read complete chat history or "
+                f"control other bots, so complete deletion cannot be guaranteed.</i>"
+            ),
+            parse_mode="HTML",
+        )
+    except TelegramError:
+        pass
+
+
 async def all_delete(update, context):
     if update.effective_chat.type != "private":
         return await update.effective_message.reply_text("Use /all delete in the bot DM.")
@@ -102,86 +167,32 @@ async def all_delete(update, context):
     last_id = int(group.get("latest_message_id", 0))
     if not last_id:
         return await update.effective_message.reply_text(
-            "No message ID has been recorded for this group yet. Make sure the bot is an admin and can receive group messages, then try again."
+            "No message ID has been recorded for this group yet. Make sure the bot can receive group messages, then try again."
         )
 
+    running = context.application.bot_data.setdefault("cleanup_jobs", set())
+    if chat_id in running:
+        return await update.effective_message.reply_text("A cleanup job is already running for this group. It will continue in the background.")
+
     status = await update.effective_message.reply_text(
-        f"🧹 Starting full cleanup attempt\nGroup: {escape(group.get('title') or 'Group')}\nTarget: ALL senders — owner, admins, members and every bot\n"
-        f"Message ID range: 1–{last_id}\n\nNo sender is excluded: owner, admins, members and all bots are included in the message-ID deletion attempt. The bot will try Telegram's bulk-delete method in batches. "
-        f"Results will appear here only."
+        f"🧹 Cleanup started and will continue in the background.\\n"
+        f"Group: {escape(group.get('title') or 'Group')}\\n"
+        f"Target: all sender types (where Telegram permits deletion).\\n"
+        f"Message ID range: 1–{last_id}\\n"
+        f"You can keep using the bot; progress will be updated here."
     )
-    checked = bulk_ok = deleted_individual = failed = 0
-    batch_size = 100
+    running.add(chat_id)
 
-    # Telegram accepts up to 100 message IDs per bulk-delete request.
-    # Trying the ID range also covers gaps where the bot did not receive each update,
-    # but Telegram still decides whether each message is eligible for deletion.
-    for high in range(last_id, 0, -batch_size):
-        low = max(1, high - batch_size + 1)
-        ids = list(range(high, low - 1, -1))
-        checked += len(ids)
+    async def run_job():
         try:
-            await context.bot.delete_messages(chat_id=chat_id, message_ids=ids)
-            bulk_ok += len(ids)
-        except RetryAfter as e:
-            await asyncio.sleep(float(e.retry_after) + 0.5)
-            try:
-                await context.bot.delete_messages(chat_id=chat_id, message_ids=ids)
-                bulk_ok += len(ids)
-            except TelegramError:
-                # Fall back to individual deletion so one restricted/old message
-                # does not prevent the rest of the batch from being attempted.
-                for message_id in ids:
-                    try:
-                        await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
-                        deleted_individual += 1
-                    except RetryAfter as retry:
-                        await asyncio.sleep(float(retry.retry_after) + 0.5)
-                        try:
-                            await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
-                            deleted_individual += 1
-                        except TelegramError:
-                            failed += 1
-                    except TelegramError:
-                        failed += 1
-        except TelegramError:
-            for message_id in ids:
-                try:
-                    await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
-                    deleted_individual += 1
-                except RetryAfter as e:
-                    await asyncio.sleep(float(e.retry_after) + 0.5)
-                    try:
-                        await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
-                        deleted_individual += 1
-                    except TelegramError:
-                        failed += 1
-                except TelegramError:
-                    failed += 1
+            await _cleanup_worker(
+                context.application, chat_id, group,
+                status.chat_id, status.message_id, last_id
+            )
+        finally:
+            running.discard(chat_id)
 
-        if checked % 1000 == 0 or checked == last_id:
-            try:
-                await status.edit_text(
-                    f"🧹 Cleanup running\nGroup: {escape(group.get('title') or 'Group')}\n"
-                    f"IDs checked: {checked}\nBulk batches accepted: {bulk_ok // batch_size}\n"
-                    f"Individual deletes confirmed: {deleted_individual}\nFailed/unavailable: {failed}"
-                )
-            except TelegramError:
-                pass
-        await asyncio.sleep(0.1)
-
-    await status.edit_text(
-        f"✅ <b>CLEANUP ATTEMPT FINISHED</b>\n\n"
-        f"Group: {escape(group.get('title') or 'Group')}\n"
-        f"Group ID: <code>{chat_id}</code>\n"
-        f"Message IDs checked: <b>{checked}</b>\n"
-        f"Bulk-delete IDs in accepted batches: <b>{bulk_ok}</b>\n"
-        f"Individual deletes confirmed: <b>{deleted_individual}</b>\n"
-        f"Failed / unavailable: <b>{failed}</b>\n\n"
-        f"<i>All sender types were included; no owner/admin/bot exemption was applied. Telegram does not let bots read complete chat history or control other bots. "
-        f"IDs in this range were attempted, but old messages, missing IDs, and messages blocked by Telegram permissions/limits may remain.</i>",
-        parse_mode="HTML",
-    )
+    context.application.create_task(run_job(), name=f"cleanup-{chat_id}")
 
 async def on_join_request(update: Update, context: ContextTypes.DEFAULT_TYPE):
     req = update.chat_join_request
